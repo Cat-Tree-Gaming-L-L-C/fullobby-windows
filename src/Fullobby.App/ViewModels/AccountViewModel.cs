@@ -24,6 +24,7 @@ public sealed partial class AccountViewModel : ObservableObject
 {
     private readonly ILogger<AccountViewModel> _log;
     private readonly SeedingApiClient _api;
+    private readonly PasskeyConfirmation _passkey;
     private readonly AuthSession _auth;
     private readonly ConfigService _config;
     private readonly OAuthStateStore _oauthState;
@@ -44,6 +45,7 @@ public sealed partial class AccountViewModel : ObservableObject
     {
         _log = log;
         _api = api;
+        _passkey = new PasskeyConfirmation(api);
         _auth = auth;
         _config = config;
         _oauthState = oauthState;
@@ -777,14 +779,16 @@ public sealed partial class AccountViewModel : ObservableObject
         }
         try
         {
-            var newKey = await _api.RotateApiKeyAsync().ConfigureAwait(false);
+            var newKey = await _passkey.RunAsync(
+                HttpMethod.Post, "/api/auth/rotate-api-key",
+                () => _api.RotateApiKeyAsync(), OpenPasskeyConfirmation).ConfigureAwait(false);
             _auth.SetApiKey(newKey);
             _toast.Success("API key rotated");
         }
         catch (Exception e)
         {
             _log.LogError(e, "Failed to rotate API key");
-            _toast.Error("Failed to rotate API key");
+            _toast.Error(PasskeyMessage(e) ?? "Failed to rotate API key");
         }
     }
 
@@ -805,7 +809,9 @@ public sealed partial class AccountViewModel : ObservableObject
         }
         try
         {
-            await _api.DeleteAccountAsync().ConfigureAwait(false);
+            await _passkey.RunVoidAsync(
+                HttpMethod.Delete, "/api/auth/account",
+                () => _api.DeleteAccountAsync(), OpenPasskeyConfirmation).ConfigureAwait(false);
             ResetAllAuth(rearmOnboarding: true);
             _toast.Success("Account deleted");
             _log.LogInformation("Account deleted");
@@ -813,7 +819,7 @@ public sealed partial class AccountViewModel : ObservableObject
         catch (Exception e)
         {
             _log.LogError(e, "Failed to delete account");
-            _toast.Error("Failed to delete account");
+            _toast.Error(PasskeyMessage(e) ?? "Failed to delete account");
         }
     }
 
@@ -829,7 +835,9 @@ public sealed partial class AccountViewModel : ObservableObject
         try
         {
             ClearLinkConflict();
-            var resp = await _api.GetLinkRedirectUrlAsync(provider).ConfigureAwait(false);
+            var resp = await _passkey.RunAsync(
+                HttpMethod.Post, $"/api/auth/{provider}/link-init",
+                () => _api.GetLinkRedirectUrlAsync(provider), OpenPasskeyConfirmation).ConfigureAwait(false);
             // Mark the link as pending only once we're about to hand off to the browser, so a forged
             // link-callback the user never initiated is rejected (see HandleLinkCallbackAsync).
             _oauthState.SetPendingLink(provider);
@@ -840,7 +848,7 @@ public sealed partial class AccountViewModel : ObservableObject
             _log.LogError(e, "Failed to start {Provider} linking", provider);
             if (!TryRaiseLinkConflict(provider, e))
             {
-                _toast.Error($"Failed to start {Capitalize(provider)} linking");
+                _toast.Error(PasskeyMessage(e) ?? $"Failed to start {Capitalize(provider)} linking");
             }
         }
         finally
@@ -863,7 +871,12 @@ public sealed partial class AccountViewModel : ObservableObject
     /// </summary>
     private bool TryRaiseLinkConflict(string provider, Exception e)
     {
-        if (e is not ApiException { StatusCode: HttpStatusCode.Conflict or HttpStatusCode.Forbidden })
+        if (e is not ApiException { StatusCode: HttpStatusCode.Conflict or HttpStatusCode.Forbidden } refused)
+        {
+            return false;
+        }
+        // A 403 with a code of its own is some other refusal (the passkey's, say), not a conflict.
+        if (refused.StatusCode == HttpStatusCode.Forbidden && refused.Code is not (null or "forbidden"))
         {
             return false;
         }
@@ -936,7 +949,9 @@ public sealed partial class AccountViewModel : ObservableObject
         }
         try
         {
-            await _api.UnlinkProviderAsync(provider).ConfigureAwait(false);
+            await _passkey.RunVoidAsync(
+                HttpMethod.Delete, $"/api/auth/providers/{provider}",
+                () => _api.UnlinkProviderAsync(provider), OpenPasskeyConfirmation).ConfigureAwait(false);
             await RefreshLinkedDataAsync().ConfigureAwait(false);
             try
             {
@@ -949,7 +964,7 @@ public sealed partial class AccountViewModel : ObservableObject
         catch (Exception e)
         {
             _log.LogError(e, "Failed to unlink provider");
-            _toast.Error("Failed to unlink provider");
+            _toast.Error(PasskeyMessage(e) ?? "Failed to unlink provider");
         }
     }
 
@@ -1472,7 +1487,7 @@ public sealed partial class AccountViewModel : ObservableObject
     /// URL from the API response, so it is validated as an absolute http(s) URL before it reaches
     /// <c>UseShellExecute</c> — otherwise a malicious or compromised API could return a
     /// <c>file://</c>/UNC path or a local protocol handler and have the client launch it.</summary>
-    private void OpenBrowser(string url, string what)
+    private bool OpenBrowser(string url, string what)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var target)
             || !(string.Equals(target.Scheme, Uri.UriSchemeHttps, StringComparison.Ordinal)
@@ -1480,19 +1495,38 @@ public sealed partial class AccountViewModel : ObservableObject
         {
             _log.LogError("Refused a non-web {What} URL from the API", what);
             _toast.Error("Failed to open browser");
-            return;
+            return false;
         }
 
         try
         {
             Process.Start(new ProcessStartInfo(target.AbsoluteUri) { UseShellExecute = true });
+            return true;
         }
         catch (Exception e)
         {
             _log.LogError(e, "Failed to open browser for {What}", what);
             _toast.Error("Failed to open browser");
+            return false;
         }
     }
+
+    /// <summary>Open the page where an account with a passkey confirms a held action
+    /// (<see cref="PasskeyConfirmation"/>), and say that the app is waiting on it.</summary>
+    private bool OpenPasskeyConfirmation(string url)
+    {
+        if (!OpenBrowser(url, "passkey confirmation"))
+        {
+            return false;
+        }
+        _toast.Info("Confirm with your passkey in your browser. This will finish here once you have.");
+        return true;
+    }
+
+    /// <summary>The message to show when an action failed because it was not confirmed with the
+    /// passkey; null for any other failure.</summary>
+    private static string? PasskeyMessage(Exception e) =>
+        e is ApiException { Code: PasskeyConfirmation.NotConfirmed } ? e.Message : null;
 
     /// <summary>Returns true if the action is still cooling down; otherwise arms the cooldown.</summary>
     private bool OnCooldown(string key, int seconds)
