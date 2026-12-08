@@ -202,6 +202,19 @@ public sealed class SeedingApiClient(HttpClient http)
         return resp.ApiKey;
     }
 
+    /// <summary>Ask for a link that confirms one held call with the account's passkey in the
+    /// browser (see <see cref="PasskeyConfirmation"/>). <paramref name="path"/> is the held call's
+    /// path, as sent.</summary>
+    public Task<PasskeyHandoff> StartPasskeyHandoffAsync(HttpMethod method, string path, CancellationToken ct = default) =>
+        SendAsync<PasskeyHandoff>(HttpMethod.Post, "/api/auth/passkeys/handoff",
+            new Dictionary<string, object?> { ["method"] = method.Method, ["path"] = path }, ct);
+
+    /// <summary>Whether a confirmation link was used: <c>waiting</c>, <c>confirmed</c> or
+    /// <c>expired</c>.</summary>
+    public Task<PasskeyHandoffState> GetPasskeyHandoffStateAsync(string ticket, CancellationToken ct = default) =>
+        SendAsync<PasskeyHandoffState>(HttpMethod.Get,
+            $"/api/auth/passkeys/handoff/{Uri.EscapeDataString(ticket)}", null, ct);
+
     /// <summary>Delete the current user's account (auth required).</summary>
     public Task DeleteAccountAsync(CancellationToken ct = default) =>
         SendNoContentAsync(HttpMethod.Delete, "/api/auth/account", null, ct);
@@ -340,6 +353,7 @@ public sealed class SeedingApiClient(HttpClient http)
         }
 
         var errorText = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        var code = ErrorCode(errorText);
         // Cap the echoed body: it flows into ApiException.Message, which is both logged to disk
         // and shown to the user. An unbounded body (e.g. a proxy/Cloudflare HTML error page on a
         // transient 5xx) would otherwise dump verbatim into the log file on every failure.
@@ -347,6 +361,24 @@ public sealed class SeedingApiClient(HttpClient http)
         {
             errorText = errorText[..512] + "…";
         }
-        throw new ApiException($"API error: {errorText}", response.StatusCode);
+        throw new ApiException($"API error: {errorText}", response.StatusCode, code);
+    }
+
+    /// <summary>The <c>code</c> of a JSON error body (<c>{"error": "...", "code": "..."}</c>), if
+    /// it is one.</summary>
+    private static string? ErrorCode(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("code", out var code)
+                && code.ValueKind == JsonValueKind.String)
+            {
+                return code.GetString();
+            }
+        }
+        catch (JsonException) { /* not JSON: no code */ }
+        return null;
     }
 }

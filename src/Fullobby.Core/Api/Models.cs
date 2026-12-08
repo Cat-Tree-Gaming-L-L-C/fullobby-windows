@@ -184,6 +184,23 @@ public sealed class LinkConfirmResponse
     public bool Linked { get; set; }
 }
 
+/// <summary>Response from POST /api/auth/passkeys/handoff: a single-use link that confirms one
+/// held call with the account's passkey.</summary>
+public sealed class PasskeyHandoff
+{
+    public string Ticket { get; set; } = "";
+    public string Url { get; set; } = "";
+    /// <summary>Seconds the link works for.</summary>
+    public long ExpiresIn { get; set; }
+}
+
+/// <summary>Response from GET /api/auth/passkeys/handoff/{ticket}.</summary>
+public sealed class PasskeyHandoffState
+{
+    /// <summary><c>waiting</c>, <c>confirmed</c> or <c>expired</c>.</summary>
+    public string State { get; set; } = "";
+}
+
 /// <summary>Response from POST /api/auth/rotate-api-key.</summary>
 public sealed class RotateApiKeyResponse
 {

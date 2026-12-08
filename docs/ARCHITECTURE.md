@@ -143,6 +143,13 @@ These depend on the `seeding-api` backend / release infra and can't be verified 
   game-keyed maps in `SeedingStatusResponse`).
 - Provider linking/sign-in for **Epic Games** and **Xbox** is stubbed (disabled) in Settings until
   the backend supports those providers and they're added to `ApiValidation.ValidProviders`.
+- **Passkey-protected accounts confirm in the browser.** On an account with a passkey the API
+  holds four of the app's calls (rotate API key, `link-init`, unlink a provider, delete account)
+  with `403 passkey_required`. The app can't show a passkey prompt, so `PasskeyConfirmation`
+  (Core) asks `POST /api/auth/passkeys/handoff` for a single-use link, opens it in the browser
+  (only on the API's own site: `IsTrustedUrl`), polls `GET /api/auth/passkeys/handoff/{ticket}`
+  until `confirmed`, and sends the call again. The link confirms that one call for two minutes.
+  API side: the API repo's `docs/ACCOUNT-SECURITY.md`, "The desktop app".
 - **Provider linking commits only on authenticated confirmation.** `link-init` (auth required)
   mints a single-use, HMAC-signed, user-bound link `state` (`link:{user_id}:{ts}:{sig}`, 2-min
   expiry) that the OAuth callback validates and *atomically consumes*. The callback then **stages**

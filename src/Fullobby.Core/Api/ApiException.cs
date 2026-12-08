@@ -14,7 +14,20 @@ public sealed class ApiException : Exception
 {
     public HttpStatusCode? StatusCode { get; }
 
+    /// <summary>The API's machine-readable <c>code</c> for the failure (e.g.
+    /// <c>passkey_required</c>), when its error body carried one; or a client-side code for a
+    /// failure raised here.</summary>
+    public string? Code { get; }
+
     public ApiException(string message) : base(message) { }
+
+    public ApiException(string message, string code) : base(message) => Code = code;
+
+    public ApiException(string message, HttpStatusCode statusCode, string? code) : base(message)
+    {
+        StatusCode = statusCode;
+        Code = code;
+    }
 
     public ApiException(string message, HttpStatusCode statusCode) : base(message) => StatusCode = statusCode;
 }
